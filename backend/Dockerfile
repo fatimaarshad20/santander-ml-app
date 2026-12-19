@@ -1,26 +1,40 @@
-﻿FROM python:3.13-slim
+﻿# syntax=docker/dockerfile:1
+# Multi-stage build for the legacy Flask backend.
 
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
+# ---------- Stage 1: builder - install Python deps into an isolated venv ----------
+FROM python:3.13-slim AS builder
 
-WORKDIR /app
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+COPY backend/requirements.txt /tmp/requirements.txt
+RUN pip install --upgrade pip \
+    && pip install -r /tmp/requirements.txt
+
+# ---------- Stage 2: runtime - only the venv, app and model ----------
+FROM python:3.13-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:$PATH"
 
 # XGBoost requires the GNU OpenMP runtime.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install the existing pinned Python dependencies.
-COPY backend/requirements.txt ./requirements.txt
+COPY --from=builder /opt/venv /opt/venv
 
-RUN python -m pip install --no-cache-dir --upgrade pip \
-    && python -m pip install --no-cache-dir -r requirements.txt
-
-# Copy the Flask application.
+WORKDIR /app
 COPY backend/app.py ./app.py
-
-# Copy the existing trained model bundle.
 COPY backend/models/model_bundle.joblib ./models/model_bundle.joblib
+
+# Run as a non-root user.
+RUN useradd --create-home --uid 10001 appuser && chown -R appuser /app
+USER appuser
 
 EXPOSE 5000
 

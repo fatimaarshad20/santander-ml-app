@@ -26,3 +26,6 @@ data/*
 !data/sample/
 # Research results ARE committed for reproducibility; local sample runs are not.
 outputs/sample_run/
+# AWS / SSH private keys - never commit
+*.pem
+*.ppk

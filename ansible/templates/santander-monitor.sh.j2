@@ -1,0 +1,12 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# Quick runtime status for {{ inventory_hostname }} ({{ service_role }}).
+# Usage inside the container: santander-monitor
+
+echo "== {{ inventory_hostname }} | {{ service_role }}"
+echo "-- uptime:"; uptime
+echo "-- memory (MB):"; free -m | head -2
+echo "-- top processes by memory:"; ps -eo pid,user,rss,comm --sort=-rss | head -5
+echo "-- listening ports:"; ss -tln | tail -n +2
+printf -- "-- health {{ health_url }}: "
+curl -s -o /dev/null -w "HTTP %{http_code}\n" --max-time 5 "{{ health_url }}"

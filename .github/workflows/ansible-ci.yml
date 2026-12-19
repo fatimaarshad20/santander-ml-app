@@ -1,0 +1,61 @@
+name: Ansible configuration (idempotency)
+
+# Starts the full stack, then runs ansible/install_monitoring.yml twice
+# against the containers. Fails if any task fails or if the second run
+# changes anything (i.e. the playbook is not idempotent).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ansible/**'
+      - 'compose.yaml'
+      - 'backend/Dockerfile'
+      - 'backend-php/Dockerfile'
+      - 'frontend/Dockerfile'
+      - '.github/workflows/ansible-ci.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ansible/**'
+      - 'compose.yaml'
+      - 'backend/Dockerfile'
+      - 'backend-php/Dockerfile'
+      - 'frontend/Dockerfile'
+      - '.github/workflows/ansible-ci.yml'
+  workflow_dispatch:
+
+jobs:
+  ansible:
+    name: Install & verify monitoring in containers
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start the stack
+        run: docker compose up -d --build --wait --wait-timeout 300
+
+      - name: Build the Ansible control-node image
+        run: docker build -t santander-ansible ansible
+
+      - name: Lint playbook syntax
+        run: >
+          docker run --rm
+          -v /var/run/docker.sock:/var/run/docker.sock
+          -v "$PWD/ansible:/ansible"
+          santander-ansible ansible-playbook install_monitoring.yml --syntax-check
+
+      - name: Run playbook twice and assert idempotency
+        run: >
+          docker run --rm
+          -v /var/run/docker.sock:/var/run/docker.sock
+          -v "$PWD/ansible:/ansible"
+          santander-ansible bash verify_idempotency.sh
+
+      - name: Container logs
+        if: failure()
+        run: docker compose logs
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

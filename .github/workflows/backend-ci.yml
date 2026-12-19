@@ -1,0 +1,82 @@
+name: Backend CI
+
+# Runs only when backend code changes, so a backend failure is reported
+# independently of the frontend.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'backend-php/**'
+      - '.github/workflows/backend-ci.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'backend-php/**'
+      - '.github/workflows/backend-ci.yml'
+  workflow_dispatch:
+
+jobs:
+  php-api:
+    name: PHP API (primary backend)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+
+      - name: PHP syntax check
+        run: php -l backend-php/public/index.php
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install Python inference dependencies
+        run: python -m pip install -r backend/requirements.txt
+
+      - name: Place model bundle next to the PHP inference bridge
+        run: |
+          mkdir -p backend-php/models
+          cp backend/models/model_bundle.joblib backend-php/models/
+
+      - name: Start PHP built-in server
+        run: |
+          export SANTANDER_PYTHON="$(which python)"
+          nohup php -S 127.0.0.1:8000 -t backend-php/public backend-php/public/index.php > php-server.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fs http://127.0.0.1:8000/health; then echo; echo "PHP API is up"; exit 0; fi
+            sleep 2
+          done
+          echo "PHP API did not become healthy"; exit 1
+
+      - name: Run PHP API tests
+        env:
+          API_BASE_URL: http://127.0.0.1:8000
+        run: python -m pytest -v backend-php/tests
+
+      - name: Show PHP server log
+        if: failure()
+        run: cat php-server.log
+
+  flask-api:
+    name: Flask API (legacy backend)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - run: python -m pip install -r backend/requirements.txt
+
+      - name: Run Flask tests
+        run: python -m pytest -v backend/tests

@@ -1,0 +1,54 @@
+name: Integration E2E (quality gate)
+
+# Builds every container with Docker Compose and tests the full path:
+# browser -> nginx (Angular) -> PHP API -> Python model.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  e2e:
+    name: Full stack via Docker Compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and start all containers
+        run: docker compose up -d --build --wait --wait-timeout 300
+
+      - name: Container status
+        run: docker compose ps
+
+      - name: Angular UI is served
+        run: curl -fs http://localhost:8080/ | grep -q "<app-root"
+
+      - name: Legacy Flask backend is healthy
+        run: curl -fs http://localhost:5001/health
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: python -m pip install pytest requests
+
+      - name: E2E tests through the UI proxy (nginx -> PHP)
+        env:
+          API_BASE_URL: http://localhost:8080/api
+        run: python -m pytest -v backend-php/tests
+
+      - name: E2E tests against the PHP container directly
+        env:
+          API_BASE_URL: http://localhost:8000
+        run: python -m pytest -v backend-php/tests
+
+      - name: Container logs
+        if: failure()
+        run: docker compose logs
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

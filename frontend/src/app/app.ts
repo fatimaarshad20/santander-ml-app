@@ -13,7 +13,8 @@ import { PredictionService, PredictionResponse } from './prediction.service';
 })
 export class App {
   readonly fields = FEATURES;
-  readonly deployedStatic = !['localhost', '127.0.0.1'].includes(window.location.hostname);
+  // Only the GitHub Pages copy has no backend; Docker/EC2 deployments proxy /api to the PHP API.
+  readonly deployedStatic = window.location.hostname.endsWith('github.io');
   values: Record<string, number | null> = {};
   loading = false;
   error = '';
@@ -41,7 +42,7 @@ export class App {
     this.error = '';
     this.result = null;
     if (this.deployedStatic) {
-      this.error = 'Static deployment demo: start local Flask API for live prediction.';
+      this.error = 'Static deployment demo: run the Docker stack for live predictions.';
       return;
     }
     const payload: Record<string, number> = {};
@@ -57,7 +58,7 @@ export class App {
     this.api.predict(payload).subscribe({
       next: res => { this.result = res; this.loading = false; },
       error: err => {
-        this.error = `API Error ${err.status || ''}: ` + (err.error?.error || 'Failed to reach local Flask API');
+        this.error = `API Error ${err.status || ''}: ` + (err.error?.error || 'Failed to reach the PHP API');
         this.loading = false;
       }
     });

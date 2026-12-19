@@ -1,0 +1,265 @@
+% =====================================================================
+%  Overleaf project: IEEE conference format (IEEEtran).
+%  Compiler: pdfLaTeX (Overleaf default).  Main document: main.tex
+%  TODO markers (search "TODO") show what you still need to fill in.
+% =====================================================================
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+
+\graphicspath{{figures/}}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  frame=single,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false
+}
+
+\newcommand{\repo}{\url{https://github.com/fatimaarshad20/santander-ml-app}}
+
+\begin{document}
+
+\title{Beyond the Accuracy Trap: A Reproducible Multi-Model Study and End-to-End DevOps Pipeline for Santander Customer Transaction Prediction}
+
+% TODO: replace with your real names, IDs, department, university and e-mail.
+\author{
+\IEEEauthorblockN{Author Name (ID 233028)}
+\IEEEauthorblockA{\textit{Department of Computer Science} \\
+\textit{University Name}\\
+City, Country \\
+email@university.edu}
+\and
+\IEEEauthorblockN{Supervisor Name}
+\IEEEauthorblockA{\textit{Department of Computer Science} \\
+\textit{University Name}\\
+City, Country \\
+email@university.edu}
+}
+
+\maketitle
+
+% ---------------------------------------------------------------------
+\begin{abstract}
+Comparative studies of tabular classifiers usually stop at offline accuracy figures, which hides two problems: on imbalanced data a high accuracy can coexist with very poor minority-class detection, and the evaluated model is rarely delivered as a reproducible, running service. We revisit the Santander Customer Transaction Prediction benchmark (200{,}000 customers, 200 anonymised features, 10.05\% positive class) and compare XGBoost, a class-balanced Random Forest and a class-balanced Logistic Regression on a stratified hold-out set of 40{,}000 records. XGBoost reproduces the $\approx$91\% accuracy reported in prior work (91.27\%) and reaches the best ROC-AUC (0.878), yet it recovers only 16.1\% of positive transactions. Logistic Regression recalls 77.5\% of positives with ROC-AUC 0.860 while training 33$\times$ faster. We then operationalise the trained model as a multi-technology system: a schema-locked model bundle served by a PHP REST API, an Angular user interface behind nginx, multi-stage non-root Docker images orchestrated with Docker Compose, four independent GitHub Actions pipelines (backend, frontend, end-to-end integration and Ansible), and an idempotent Ansible playbook for runtime configuration. All code, a stratified data sample and the experimental outputs are openly available, so every number in this paper can be regenerated with a single command.
+\end{abstract}
+
+\begin{IEEEkeywords}
+class imbalance, XGBoost, logistic regression, MLOps, continuous integration, Docker, Ansible, reproducibility
+\end{IEEEkeywords}
+
+% ---------------------------------------------------------------------
+\section{Introduction}
+
+Gradient-boosted decision trees remain the strongest general-purpose models for tabular data \cite{chen2016xgboost,grinsztajn2022tree}. Baramal and Chauhan \cite{baramal_chauhan} compared XGBoost with the attention-based TabNet \cite{arik2021tabnet} and reported that XGBoost reaches about 91\% accuracy on the Santander Customer Transaction Prediction data \cite{kaggle_santander} while also training faster. Two questions, however, remain open.
+
+First, the Santander target is strongly imbalanced: only about one customer in ten makes the transaction of interest. A classifier that almost always predicts the majority class already scores close to 90\% accuracy, so accuracy alone says little about how many positive customers are actually found \cite{he2009imbalanced,saito2015precision}. We call this the \emph{accuracy trap}.
+
+Second, offline experiments rarely become usable, verifiable software. Machine-learning systems accumulate hidden technical debt in data dependencies, configuration and serving code \cite{sculley2015hidden}, and results that cannot be rerun cannot be trusted. Practices from DevOps---version control, continuous integration, containerisation and infrastructure as code \cite{merkel2014docker,humble2010continuous}---address exactly these risks.
+
+This paper makes the following contributions:
+\begin{enumerate}
+  \item A controlled comparison of three model families (boosting, bagging, linear) on the Santander data that reports accuracy, precision, recall, F1, ROC-AUC and training time, and quantifies the accuracy trap.
+  \item A multi-technology serving architecture in which a PHP REST API exposes a schema-locked XGBoost bundle to an Angular front end, with a Flask service retained as a reference implementation.
+  \item An end-to-end DevOps pipeline: Git branching, four independent CI workflows including a containerised end-to-end quality gate, multi-stage Docker images and an Ansible playbook whose idempotency is verified automatically.
+  \item A fully reproducible artefact: source, configuration, a stratified data sample with checksum of the full dataset, and all generated results are published in a public repository \cite{repo}.
+\end{enumerate}
+
+% ---------------------------------------------------------------------
+\section{Related Work}
+
+\textbf{Tabular learning.} XGBoost \cite{chen2016xgboost} combines regularised gradient boosting with sparsity-aware tree construction and dominates many tabular benchmarks. Random Forests \cite{breiman2001random} average decorrelated trees and are robust but costly on wide data. TabNet \cite{arik2021tabnet} applies sequential attention to select features per decision step. Grinsztajn \textit{et al.} \cite{grinsztajn2022tree} show that tree ensembles still outperform deep models on typical medium-sized tabular data. Baramal and Chauhan \cite{baramal_chauhan} confirm this on Santander, reporting about 91\% accuracy for XGBoost; their evaluation centres on accuracy and F1 and is performed offline.
+
+\textbf{Imbalanced classification.} With skewed classes, accuracy is dominated by the majority class \cite{he2009imbalanced}; precision--recall analysis is more informative than ROC analysis alone \cite{saito2015precision}. Common remedies are re-weighting, re-sampling and threshold moving; in this work we use class re-weighting for the Random Forest and Logistic Regression.
+
+\textbf{MLOps and reproducibility.} Sculley \textit{et al.} \cite{sculley2015hidden} describe how ML systems incur maintenance debt beyond the model itself. Continuous delivery \cite{humble2010continuous} and container technology \cite{merkel2014docker} make builds repeatable and environments portable, while configuration-management tools such as Ansible \cite{ansible_docs} describe system state declaratively and idempotently. Our work applies these practices to a published tabular-learning comparison.
+
+% ---------------------------------------------------------------------
+\section{Dataset and Experimental Setup}
+
+\subsection{Dataset}
+The Kaggle Santander Customer Transaction Prediction training set \cite{kaggle_santander} contains 200{,}000 rows with an identifier (\texttt{ID\_code}), a binary \texttt{target}, and 200 anonymised numeric features \texttt{var\_0}--\texttt{var\_199}. The positive rate is 10.05\% (20{,}098 positives). The file has no missing values or duplicate rows; the pipeline nevertheless imputes numeric gaps with column medians so that it remains valid on other data. \texttt{ID\_code} is dropped as non-predictive.
+
+Because the full CSV (\(\approx\)300\,MB) exceeds GitHub's file-size limit, the repository contains a stratified 2{,}000-row sample (seed 42, identical 10.05\% positive rate), download instructions, and the SHA-256 checksum of the original file, so readers can verify they use the same data.
+
+\subsection{Data splits}
+A stratified split with fixed seed (42) gives 80\% training and 20\% test data (40{,}000 rows: 35{,}980 negative, 4{,}020 positive). The training part is split again (80/20, stratified) into a model-training set (128{,}000 rows) and a validation set (32{,}000 rows) that is used only for XGBoost early stopping. All reported metrics are on the untouched test set.
+
+\subsection{Models}
+Table~\ref{tab:hyper} lists the configurations. XGBoost is used without class re-weighting to mirror the baseline study; Random Forest and Logistic Regression use \texttt{class\_weight="balanced"}. Logistic Regression is preceded by standardisation. All models are implemented with scikit-learn \cite{pedregosa2011scikit} and XGBoost \cite{chen2016xgboost}.
+
+\begin{table}[t]
+\caption{Model configurations}
+\label{tab:hyper}
+\centering
+\footnotesize
+\begin{tabular}{@{}l p{5.6cm}@{}}
+\toprule
+Model & Main hyper-parameters \\
+\midrule
+XGBoost & 500 trees, depth 4, learning rate 0.05, subsample 0.8, colsample 0.8, min child weight 3, $\alpha=0.1$, $\lambda=1.0$, early stopping 30 rounds on validation log-loss \\
+Random Forest & 300 trees, depth 15, min split 5, min leaf 2, $\sqrt{d}$ features, balanced class weights \\
+Logistic Reg. & StandardScaler + L2 logistic regression, balanced class weights, max 1000 iterations \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Metrics}
+We report accuracy, precision, recall and F1 for the positive class, ROC-AUC computed from predicted probabilities, and wall-clock training time. Predictions use the default 0.5 probability threshold.
+
+% ---------------------------------------------------------------------
+\section{Results}
+
+\begin{table*}[t]
+\caption{Test-set performance (40{,}000 records, positive class = 1). Best value per column in bold.}
+\label{tab:results}
+\centering
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Model & Accuracy & Precision & Recall & F1 & ROC-AUC & Training time (s) \\
+\midrule
+XGBoost             & \textbf{0.9127} & \textbf{0.8433} & 0.1607 & 0.2700 & \textbf{0.8785} & 53.37 \\
+Random Forest       & 0.9039 & 0.6002 & 0.1296 & 0.2132 & 0.8178 & 148.49 \\
+Logistic Regression & 0.7833 & 0.2863 & \textbf{0.7749} & \textbf{0.4181} & 0.8596 & \textbf{1.59} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:results} summarises the test-set results and Fig.~\ref{fig:roc} shows the ROC curves.
+
+\textbf{Baseline replication.} XGBoost attains 91.27\% accuracy, in line with the $\approx$91\% reported by Baramal and Chauhan \cite{baramal_chauhan}, and the highest ROC-AUC (0.8785) and precision (0.84).
+
+\textbf{The accuracy trap.} The same model recovers only 16.1\% of positive customers: of 4{,}020 positives in the test set, about 3{,}370 are missed. Its accuracy is barely above the 89.95\% obtained by always predicting the majority class. The class-balanced Random Forest behaves similarly (recall 13.0\%) while training almost three times longer and showing a train--test accuracy gap of about 9 percentage points, a sign of over-fitting.
+
+\textbf{Linear efficiency.} Class-balanced Logistic Regression trades precision for sensitivity: it finds 77.5\% of positives (4.8$\times$ more than XGBoost), achieves the best F1 (0.418) and a competitive ROC-AUC (0.860), and trains in 1.6\,s---33$\times$ faster than XGBoost and 93$\times$ faster than Random Forest. Fig.~\ref{fig:cm} makes the difference in error types visible.
+
+\textbf{Interpretation.} ROC-AUC shows that XGBoost ranks customers best; its low recall is a consequence of the default threshold and the absence of re-weighting, not of weak ranking ability. The appropriate model therefore depends on the cost of a missed positive versus a false alarm, and a study that reports accuracy alone would select the wrong model for recall-critical use.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{roc_curve_comparison.png}
+\caption{ROC curves of the three models on the test set.}
+\label{fig:roc}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.32\textwidth]{xgboost_confusion_matrix.png}\hfill
+\includegraphics[width=0.32\textwidth]{random_forest_confusion_matrix.png}\hfill
+\includegraphics[width=0.32\textwidth]{logistic_regression_confusion_matrix.png}
+\caption{Confusion matrices on the test set: XGBoost (left), Random Forest (centre), Logistic Regression (right).}
+\label{fig:cm}
+\end{figure*}
+
+% ---------------------------------------------------------------------
+\section{System Architecture}
+
+To move from experiment to usable service, the trained model is deployed in a decoupled three-tier architecture (Fig.~\ref{fig:arch}).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=5mm and 4mm,
+  box/.style={draw, rounded corners, align=center, font=\scriptsize, minimum width=2.4cm, minimum height=7mm, fill=white},
+  arr/.style={-{Stealth[length=2mm]}, thick}
+]
+\node[box] (user) {Browser};
+\node[box, below=of user] (ui) {Angular UI\\nginx \texttt{:8080}};
+\node[box, below=of ui] (php) {PHP REST API\\\texttt{:8000}};
+\node[box, below=of php] (inf) {Python inference\\\texttt{inference.py}};
+\node[box, below=of inf] (bundle) {Model bundle\\XGBoost + 200 features};
+\node[box, right=8mm of php, fill=gray!10] (flask) {Flask API\\(reference) \texttt{:5001}};
+\draw[arr] (user) -- (ui);
+\draw[arr] (ui) -- node[right, font=\tiny] {\texttt{/api/*} proxy} (php);
+\draw[arr] (php) -- node[right, font=\tiny] {stdin/stdout JSON} (inf);
+\draw[arr] (inf) -- (bundle);
+\draw[arr, dashed] (flask) |- (bundle);
+\begin{scope}[on background layer]
+\node[draw, dashed, rounded corners, inner sep=3mm, fit=(ui)(php)(inf)(bundle)(flask), label={[font=\scriptsize]above right:Docker Compose network}] {};
+\end{scope}
+\end{tikzpicture}
+\caption{Deployed architecture. Every component runs in its own container.}
+\label{fig:arch}
+\end{figure}
+
+\textbf{Schema-locked model bundle.} After training, the XGBoost estimator is serialised together with the ordered list of its 200 input features, the task type and a version tag. The serving code reads the feature order from the bundle instead of hard-coding it, which removes a common source of training--serving skew.
+
+\textbf{PHP REST API (primary back end).} A PHP service exposes \texttt{GET /health} and \texttt{POST /predict}. It validates that the request body is a JSON object, then passes it to a small Python inference process over standard input and output. The inference step rejects requests with missing or unexpected features (HTTP 400 with the offending names), and returns the predicted class and class probabilities. The API answers CORS pre-flight requests, so the UI can also be hosted separately.
+
+\textbf{Angular front end.} The UI offers a validated 200-field form and preset sample inputs. In production it is served by nginx, which forwards \texttt{/api/*} to the PHP service; during development the Angular dev-server proxy does the same.
+
+\textbf{Flask reference service.} The original Flask implementation is kept as an independent second back end over the same bundle. It allows the PHP results to be cross-checked and is tested in CI.
+
+% ---------------------------------------------------------------------
+\section{Reproducibility and DevOps Pipeline}
+
+\subsection{Version control}
+All work is tracked in Git and hosted on GitHub \cite{repo}. Features are developed on dedicated branches (e.g.\ \texttt{feature/php-backend-docker}, \texttt{feature/ci-workflows}, \texttt{feature/ansible-automation}) and merged into \texttt{main} with explicit merge commits, preserving a readable history. A \texttt{.gitignore} keeps virtual environments, build outputs, local secrets and the full dataset out of the repository, and \texttt{.env.example} documents every configurable setting (service ports, Python interpreter, data paths).
+
+\subsection{Continuous integration}
+Instead of one monolithic job, CI is split into independent GitHub Actions workflows so that a failure is reported where it occurs (Table~\ref{tab:ci}). Path filters run the back-end and front-end workflows only when their code changes, while the integration workflow acts as a quality gate on every change to \texttt{main}.
+
+\begin{table}[t]
+\caption{GitHub Actions workflows}
+\label{tab:ci}
+\centering
+\footnotesize
+\begin{tabular}{@{}p{2.55cm} p{5.35cm}@{}}
+\toprule
+Workflow & Checks \\
+\midrule
+\texttt{backend-ci} & PHP syntax lint; PHP API started and tested (health, prediction, schema errors, non-object JSON, 404, CORS); Flask unit tests \\
+\texttt{frontend-ci} & Angular unit tests; production build; build artefact upload \\
+\texttt{integration-e2e} & Builds all images with Docker Compose, waits for health checks, runs the API test suite through the nginx proxy and directly against the PHP container \\
+\texttt{ansible-ci} & Starts the stack, lints the playbook, runs it twice and fails unless the second run changes nothing \\
+\texttt{pages} & Publishes the static UI to GitHub Pages \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Containerisation}
+Each service has its own Dockerfile. The two Python-based images use multi-stage builds: a builder stage installs the pinned dependencies into a virtual environment, and a slim runtime stage copies only that environment, the code and the model bundle, then drops privileges to a non-root user. The Angular image compiles the application with Node.js and ships only the static files on nginx (102\,MB). A single \texttt{compose.yaml} starts the full stack with health checks and start-up ordering; host ports are configurable through \texttt{.env}:
+\begin{lstlisting}
+docker compose up -d --build --wait
+\end{lstlisting}
+
+\subsection{Configuration management with Ansible}
+An Ansible inventory lists the running containers as managed hosts, grouped by operating system (Debian back ends, Alpine front end), and connects through the Docker API instead of SSH. The playbook \texttt{install\_monitoring.yml} bootstraps Python where needed, installs monitoring tools (\texttt{procps}, \texttt{htop}, \texttt{curl}, \texttt{iproute2}), deploys a templated status script, and then verifies that every package is installed and executable and that each service's health endpoint returns HTTP 200. Ansible itself runs in a container, so the same command works on Windows, Linux and CI. On freshly created containers the first run reports three changes per host; the second run reports \texttt{changed=0} on all hosts, which the CI job enforces as an idempotency test.
+
+\subsection{Cloud deployment}
+% TODO: once the EC2 instance is live, replace this paragraph with the real
+% details (region, instance type, public DNS/IP, security-group ports) and
+% optionally add a screenshot of the running UI.
+The same Compose stack is intended to run unchanged on an Ubuntu Amazon EC2 instance: Docker and the Compose plug-in are installed, the repository is cloned, and the security group opens only the UI and API ports. The EC2 host can then be added to the Ansible inventory and configured with the same playbook over SSH.
+
+% ---------------------------------------------------------------------
+\section{Discussion and Limitations}
+
+The results are from a single stratified split with one seed; cross-validation would give confidence intervals. We used the default 0.5 decision threshold; tuning the threshold or re-weighting XGBoost would likely raise its recall while keeping its strong ranking, and is the most direct next step. TabNet was not re-run, so the comparison with \cite{baramal_chauhan} rests on their reported numbers. On the engineering side, the PHP service starts a Python process per request, which is simple and robust but adds latency; a persistent inference worker would scale better. Finally, the Santander features are anonymised, which limits interpretability of any feature-level analysis.
+
+% ---------------------------------------------------------------------
+\section{Conclusion}
+
+On the imbalanced Santander benchmark, XGBoost reproduces the accuracy reported in prior work and ranks customers best, but at the default threshold it misses most positive customers; a class-balanced Logistic Regression finds almost five times more of them and trains 33 times faster. Model selection on imbalanced financial data must therefore consider recall, F1 and the cost of errors, not accuracy alone. We also showed that such a study can be delivered as a tested, containerised, multi-technology service with independent CI pipelines and idempotent configuration management, making every reported result reproducible from the public repository.
+
+% ---------------------------------------------------------------------
+\section*{Data and Code Availability}
+Source code, configuration, CI workflows, a stratified data sample and all experimental outputs: \repo. The full dataset is available from Kaggle \cite{kaggle_santander}.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

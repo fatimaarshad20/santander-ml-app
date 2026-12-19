@@ -1,0 +1,120 @@
+---
+# Installs and verifies runtime monitoring tools in every Santander container.
+# Idempotent: a second run must report changed=0 on every host.
+#
+# Run (from the repo root, with the stack up via `docker compose up -d`):
+#   docker build -t santander-ansible ansible
+#   docker run --rm -v //var/run/docker.sock:/var/run/docker.sock -v "${PWD}/ansible:/ansible" santander-ansible
+
+- name: Bootstrap Python so Ansible modules can run in each container
+  hosts: containers
+  gather_facts: false
+  tasks:
+    - name: Ensure Python 3 and apt bindings (Debian containers)
+      when: pkg_family == 'debian'
+      ansible.builtin.raw: >-
+        if [ -x /usr/bin/python3 ] && dpkg -s python3-apt >/dev/null 2>&1;
+        then echo ALREADY_PRESENT;
+        else apt-get update -qq &&
+             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 python3-apt >/dev/null &&
+             echo INSTALLED;
+        fi
+      register: bootstrap_debian
+      changed_when: "'INSTALLED' in bootstrap_debian.stdout"
+
+    - name: Ensure Python 3 (Alpine containers)
+      when: pkg_family == 'alpine'
+      ansible.builtin.raw: >-
+        if [ -x /usr/bin/python3 ];
+        then echo ALREADY_PRESENT;
+        else apk add --no-cache python3 >/dev/null && echo INSTALLED;
+        fi
+      register: bootstrap_alpine
+      changed_when: "'INSTALLED' in bootstrap_alpine.stdout"
+
+- name: Install and verify monitoring tools
+  hosts: containers
+  gather_facts: true
+  vars:
+    packages_by_family:
+      debian:
+        - procps      # ps, top, free, uptime
+        - htop        # interactive process monitor
+        - curl        # endpoint health checks
+        - iproute2    # ss / ip for open ports and network
+      alpine:
+        - procps-ng   # Alpine's name for procps
+        - htop
+        - curl
+        - iproute2
+    monitoring_packages: "{{ packages_by_family[pkg_family] }}"
+    monitor_script: /usr/local/bin/santander-monitor
+
+  tasks:
+    - name: Install monitoring packages (Debian / apt)
+      when: pkg_family == 'debian'
+      ansible.builtin.apt:
+        name: "{{ monitoring_packages }}"
+        state: present
+        install_recommends: false
+        update_cache: true
+        cache_valid_time: 86400
+
+    - name: Install monitoring packages (Alpine / apk)
+      when: pkg_family == 'alpine'
+      community.general.apk:
+        name: "{{ monitoring_packages }}"
+        state: present
+
+    - name: Deploy the santander-monitor status script
+      ansible.builtin.template:
+        src: templates/santander-monitor.sh.j2
+        dest: "{{ monitor_script }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+    # ---------- Verification (read-only, never reports "changed") ----------
+    - name: Collect installed package list
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify every monitoring package is installed
+      ansible.builtin.assert:
+        that: item in ansible_facts.packages
+        fail_msg: "{{ item }} is NOT installed on {{ inventory_hostname }}"
+        success_msg: "{{ item }} {{ ansible_facts.packages[item][0].version }}"
+        quiet: false
+      loop: "{{ monitoring_packages }}"
+
+    - name: Verify the tools actually execute
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - htop --version
+        - ps --version
+        - curl --version
+        - ss --version
+      changed_when: false
+
+    - name: Check the service health endpoint from inside the container
+      ansible.builtin.uri:
+        url: "{{ health_url }}"
+        status_code: 200
+        return_content: false
+      register: health
+      retries: 5
+      delay: 3
+      until: health.status == 200
+
+    - name: Run the monitor script
+      ansible.builtin.command: "{{ monitor_script }}"
+      register: monitor_output
+      changed_when: false
+
+    - name: Report
+      ansible.builtin.debug:
+        msg:
+          - "{{ inventory_hostname }} | {{ service_role }}"
+          - "OS: {{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}"
+          - "Health {{ health_url }} -> HTTP {{ health.status }}"
+          - "{{ monitor_output.stdout_lines }}"

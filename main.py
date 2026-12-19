@@ -6,6 +6,7 @@ Place the Kaggle training file at data/train.csv.
 The script trains XGBoost, Random Forest, and Logistic Regression,
 prints evaluation metrics, saves plots/CSV outputs, and exports the XGBoost model.
 """
+import os
 from pathlib import Path
 import time
 import warnings
@@ -30,8 +31,9 @@ from sklearn.preprocessing import StandardScaler
 warnings.filterwarnings("ignore", category=UserWarning)
 
 ROOT = Path(__file__).resolve().parent
-DATA_PATH = ROOT / "data" / "train.csv"
-OUTPUT_DIR = ROOT / "outputs"
+# Override with env vars (see .env.example), e.g. to run on data/sample/train_sample.csv
+DATA_PATH = Path(os.environ.get("SANTANDER_DATA_PATH", ROOT / "data" / "train.csv"))
+OUTPUT_DIR = Path(os.environ.get("SANTANDER_OUTPUT_DIR", ROOT / "outputs"))
 OUTPUT_DIR.mkdir(exist_ok=True)
 
 RANDOM_STATE = 42

@@ -4,6 +4,8 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .env
+.env.*
+!.env.example
 
 # Angular Build Outputs & Dependencies
 frontend/node_modules/
@@ -17,5 +19,10 @@ Thumbs.db
 
 # Local Logs & Large Datasets
 *.log
-data/
-outputs/
+# Full Kaggle dataset is too large for GitHub (see data/README.md);
+# keep only the README and the small stratified sample.
+data/*
+!data/README.md
+!data/sample/
+# Research results ARE committed for reproducibility; local sample runs are not.
+outputs/sample_run/
